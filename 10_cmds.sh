@@ -30,9 +30,10 @@ Usage: f <command>
 Commands:
   help     показать этот список
   tlog     логин в Teleport: tsh17 login --proxy=tp.rwb.ru --user=haleckiy.a2
+  git      f git rewrite — перезаписать последний коммит: git add . → commit --amend --no-edit → push --force
 
   kpods    поды notifier: kubectl -n notifier get pods -o wide
-  klogs    логи сервиса notifier: f klogs <svc> [n] — с n: последние n строк, без n: следить (-f, все реплики)
+  klogs    работа с логами сервиса notifier; f klogs help — справка
   krestart рестарт деплоя в notifier: f krestart <svc> (rollout restart + status)
   klogin   kube login в stage-кластер: tsh17 kube login k8s.tns-stage-el
   kfw      PG-туннели: f kfw crd|push|router (старт в фоне), f kfw status, f kfw stop — crd:15432 push:15433 router:5432
@@ -45,6 +46,23 @@ HELP
     tlog)
         shift
         exec tsh17 login --proxy=tp.rwb.ru --user=haleckiy.a2 "$@"
+        ;;
+    git)
+        shift
+        action="${1:?Использование: f git rewrite}"
+        shift || true
+        case "$action" in
+            rewrite)
+                git add .
+                git commit --amend --no-edit
+                exec git push --force
+                ;;
+            *)
+                echo "Неизвестное действие: $action" >&2
+                echo "Использование: f git rewrite" >&2
+                exit 1
+                ;;
+        esac
         ;;
     klogin)
         shift
@@ -76,6 +94,17 @@ HELP
                 echo $! > "$FWDIR/router.pid"
                 echo "router: localhost:5432 -> sender-router-pgsql (pid $(cat "$FWDIR/router.pid"))"
                 ;;
+            up)
+                for n in crd push; do
+                    pf="$FWDIR/$n.pid"
+                    if [ -f "$pf" ] && kill -0 "$(cat "$pf")" 2>/dev/null; then
+                        echo "$n: уже UP (pid $(cat "$pf"))"
+                    else
+                        rm -f "$pf"
+                        f kfw "$n"
+                    fi
+                done
+                ;;
             status)
                 for n in crd push router; do
                     pf="$FWDIR/$n.pid"
@@ -104,12 +133,52 @@ HELP
         ;;
     klogs)
         shift
-        svc="${1:?Использование: f klogs <svc> [n]}"
-        if [ $# -ge 2 ]; then
-            exec kubectl -n notifier logs --tail="$2" -l "app.kubernetes.io/instance=$svc" --prefix "$@"
-        else
-            exec kubectl -n notifier logs --tail=100 -f -l "app.kubernetes.io/instance=$svc" --prefix
-        fi
+        action="${1:-help}"
+        case "$action" in
+            help)
+                cat << 'KLOGS'
+Использование:
+  f klogs <svc>          следить за логами: только новые строки с момента подключения (-f, --tail=0)
+  f klogs <svc> n        последние n строк (срез, без follow); флаги kubectl пробрасываются (напр. `f klogs svc 50 -f`)
+  f klogs clear [svc]    очистить локальный лог svc (crd, push, router, ...)
+  f klogs clear all      очистить все локальные логи (~/.k8s-fw/*.log и ~/.vault-renew.log)
+  f klogs help           эта справка
+
+Локальные логи — файлы в ~/.k8s-fw/ (вывод фоновых PG-туннелей) и ~/.vault-renew.log (cron Vault).
+Логи подов в k8s очистить нельзя — для чистого лога используйте f krestart <svc>.
+KLOGS
+                ;;
+            clear)
+                shift
+                target="${1:-all}"
+                if [ "$target" = "all" ]; then
+                    for lf in "$HOME/.k8s-fw"/*.log "$HOME/.vault-renew.log"; do
+                        if [ -f "$lf" ]; then
+                            : > "$lf"
+                            echo "очищен: $lf"
+                        fi
+                    done
+                else
+                    lf="$HOME/.k8s-fw/$target.log"
+                    if [ -f "$lf" ]; then
+                        : > "$lf"
+                        echo "очищен: $lf"
+                    else
+                        echo "❌ лог не найден: $lf" >&2
+                        echo "Локальные логи: $(cd "$HOME/.k8s-fw" 2>/dev/null && ls *.log 2>/dev/null | tr '\n' ' ')" >&2
+                        exit 1
+                    fi
+                fi
+                ;;
+            *)
+                svc="$action"
+                if [ $# -ge 2 ]; then
+                    exec kubectl -n notifier logs --tail="$2" -l "app.kubernetes.io/instance=$svc" --prefix "${@:3}"
+                else
+                    exec kubectl -n notifier logs --tail=0 -f -l "app.kubernetes.io/instance=$svc" --prefix
+                fi
+                ;;
+        esac
         ;;
     krestart)
         shift
@@ -138,7 +207,7 @@ HELP
         [ -f "$HOME/.vault-token" ] || { echo "Нет $HOME/.vault-token — положи туда Vault-токен" >&2; exit 1; }
         tok="$(cat "$HOME/.vault-token")"
         curl -sf --max-time 10 -X POST -H "X-Vault-Token: $tok" "$VAULT_ADDR/v1/auth/token/renew-self" \
-            | jq -r '"Токен продлён, ttl=" + (.auth.lease_duration|tostring) + "f"'
+            | jq -r '"Токен продлён, ttl=" + (.auth.lease_duration|tostring) + "с"'
         ;;
     vtok)
         shift
