@@ -39,8 +39,10 @@ Commands:
   kfw      PG-туннели: f kfw crd|push|router (старт в фоне), f kfw status, f kfw stop — crd:15432 push:15433 router:5432
 
   vget     секрет из Vault: f vget <path> [field] — без field: список ключей; с field: значение
+  vls      список секретов/поддиректорий: f vls <mount[/prefix]> (ключи со слешем — поддиректории)
   vren     продлить токен Vault (renew-self)
   vtok     обновить токен Vault: f vtok [<token>] — без аргумента берёт из буфера обмена, проверяет и сохраняет
+  cron     показать все активные crontab'ы: пользователя и системный /etc/crontab
 HELP
         ;;
     tlog)
@@ -189,11 +191,23 @@ KLOGS
     vget)
         shift
         path="${1:?Использование: f vget <vault/path> [field]}"
+        path="${path#/}"   # ведущий слеш даёт /v1//path — nginx отвечает 307 с HTML-телом
+        path="${path%/}"
         field="${2:-}"
         [ -f "$HOME/.vault-token" ] || { echo "Нет $HOME/.vault-token — положи туда Vault-токен" >&2; exit 1; }
         tok="$(cat "$HOME/.vault-token")"
         resp="$(curl -sf --max-time 10 -H "X-Vault-Token: $tok" "$VAULT_ADDR/v1/$path")" \
             || { echo "Vault: запрос не удался ($path)" >&2; exit 1; }
+        # curl -sf пропускает HTTP 200 с HTML-телом (страница прокси/балансера) —
+        # проверяем, что ответ JSON, иначе показываем начало тела вместо ошибки jq.
+        if ! printf '%s' "$resp" | jq -e 'type == "object"' >/dev/null 2>&1; then
+            echo "Vault: ответ не JSON ($path) — проверь путь (должен быть без /v1/) или смотри тело ниже:" >&2
+            printf '%s\n' "$(printf '%s' "$resp" | head -c 300)" >&2
+            exit 1
+        fi
+        # JSON-ошибки Vault ({"errors":[...]}) показываем по-человечески.
+        err="$(printf '%s' "$resp" | jq -r 'if .errors then (.errors | join("; ")) else empty end')"
+        [ -z "$err" ] || { echo "Vault: $err ($path)" >&2; exit 1; }
         if [ -n "$field" ]; then
             val="$(printf '%s' "$resp" | jq -r --arg f "$field" '.data[$f] // empty')"
             [ -n "$val" ] || { echo "Поле '$field' не найдено в $path" >&2; exit 1; }
@@ -202,12 +216,41 @@ KLOGS
             printf '%s' "$resp" | jq -r '.data | keys[]'
         fi
         ;;
+    vls)
+        shift
+        path="${1:?Использование: f vls <mount[/prefix]> — список секретов/поддиректорий (KV)}"
+        path="${path#/}"   # ведущий слеш даёт /v1//path — nginx отвечает 307 с HTML-телом
+        path="${path%/}"
+        [ -f "$HOME/.vault-token" ] || { echo "Нет $HOME/.vault-token — положи туда Vault-токен" >&2; exit 1; }
+        tok="$(cat "$HOME/.vault-token")"
+        resp="$(curl -sf --max-time 10 -H "X-Vault-Token: $tok" "$VAULT_ADDR/v1/$path?list=true")" \
+            || { echo "Vault: запрос не удался ($path) — проверь маунт/префикс (регистр важен: services, не Services)" >&2; exit 1; }
+        if ! printf '%s' "$resp" | jq -e 'type == "object"' >/dev/null 2>&1; then
+            echo "Vault: ответ не JSON ($path) — смотри тело ниже:" >&2
+            printf '%s\n' "$(printf '%s' "$resp" | head -c 300)" >&2
+            exit 1
+        fi
+        err="$(printf '%s' "$resp" | jq -r 'if .errors then (.errors | join("; ")) else empty end')"
+        [ -z "$err" ] || { echo "Vault: $err ($path)" >&2; exit 1; }
+        keys="$(printf '%s' "$resp" | jq -r '.data.keys[]?')"
+        [ -n "$keys" ] && printf '%s\n' "$keys" || echo "(пусто)"
+        ;;
     vren)
         shift
         [ -f "$HOME/.vault-token" ] || { echo "Нет $HOME/.vault-token — положи туда Vault-токен" >&2; exit 1; }
         tok="$(cat "$HOME/.vault-token")"
-        curl -sf --max-time 10 -X POST -H "X-Vault-Token: $tok" "$VAULT_ADDR/v1/auth/token/renew-self" \
-            | jq -r '"Токен продлён, ttl=" + (.auth.lease_duration|tostring) + "с"'
+        # curl -sf при 4xx/5xx падает молча, а jq на пустом вводе молчит и с 0 —
+        # без явной проверки здесь была «тихая» ошибка: exit 22 без единого сообщения.
+        resp="$(curl -sf --max-time 10 -X POST -H "X-Vault-Token: $tok" "$VAULT_ADDR/v1/auth/token/renew-self")" \
+            || { echo "Vault: продлить токен не удалось (renew-self) — невалиден или истёк? Обнови: f vtok <token>" >&2; exit 1; }
+        if ! printf '%s' "$resp" | jq -e 'type == "object"' >/dev/null 2>&1; then
+            echo "Vault: ответ не JSON — смотри тело ниже:" >&2
+            printf '%s\n' "$(printf '%s' "$resp" | head -c 300)" >&2
+            exit 1
+        fi
+        err="$(printf '%s' "$resp" | jq -r 'if .errors then (.errors | join("; ")) else empty end')"
+        [ -z "$err" ] || { echo "Vault: $err" >&2; exit 1; }
+        printf '%s' "$resp" | jq -r '"Токен продлён, ttl=" + (.auth.lease_duration|tostring) + "с"'
         ;;
     vtok)
         shift
@@ -224,6 +267,22 @@ KLOGS
         printf '%s' "$newtok" > "$HOME/.vault-token"
         chmod 600 "$HOME/.vault-token"
         echo "✔ Токен сохранён в ~/.vault-token, ttl=$(printf '%s' "$resp" | jq -r '.data.ttl')с, policies: $(printf '%s' "$resp" | jq -r '.data.policies | join(",")')"
+        ;;
+    cron)
+        shift
+        echo "── crontab пользователя ($(whoami)) ──"
+        if crontab -l 2>/dev/null; then
+            :
+        else
+            echo "(пусто)"
+        fi
+        echo
+        echo "── /etc/crontab (системный) ──"
+        if [ -f /etc/crontab ] && [ -s /etc/crontab ]; then
+            cat /etc/crontab
+        else
+            echo "(отсутствует или пуст)"
+        fi
         ;;
     *)
         echo "Неизвестная команда: $cmd" >&2

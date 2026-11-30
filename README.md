@@ -18,7 +18,9 @@
 | `klogs`  | логи сервиса notifier: `f klogs <svc>` — следить (только новые строки с момента подключения), `f klogs <svc> <n>` — последние n строк; `f klogs clear [svc\|all]` — очистить локальные логи; `f klogs help` — справка |
 | `krestart`| рестарт деплоймента notifier: `f krestart <svc>` (rollout restart + ожидание готовности) |
 | `git`    | перезаписать последний коммит: `f git rewrite` — `git add .` → `git commit --amend --no-edit` → `git push --force` |
+| `cron`   | показать активные crontab'ы: пользователя и системный `/etc/crontab` |
 | `vget`   | секрет из Vault: `f vget <path> [field]` — без field покажет имена ключей, с field — значение (vault.wildberries.ru, маунт services/ — KV v1) |
+| `vls`    | список секретов/поддиректорий в Vault: `f vls <mount[/prefix]>` — ключи со слешем на конце — поддиректории |
 | `vren`   | продлить TTL vault-токена: `f vren` |
 | `vtok`   | сменить vault-токен: скопируй новый токен и выполни `f vtok` (проверит lookup и сохранит в ~/.vault-token); `f vtok <token>` — аргументом |
 
