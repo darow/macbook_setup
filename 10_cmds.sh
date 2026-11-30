@@ -196,9 +196,29 @@ KLOGS
         field="${2:-}"
         [ -f "$HOME/.vault-token" ] || { echo "Нет $HOME/.vault-token — положи туда Vault-токен" >&2; exit 1; }
         tok="$(cat "$HOME/.vault-token")"
-        resp="$(curl -sf --max-time 10 -H "X-Vault-Token: $tok" "$VAULT_ADDR/v1/$path")" \
-            || { echo "Vault: запрос не удался ($path)" >&2; exit 1; }
-        # curl -sf пропускает HTTP 200 с HTML-телом (страница прокси/балансера) —
+        # Тело и HTTP-код одним запросом: curl -sf при 404/403 падал молча, и даже
+        # «поле секрета, переданное как часть пути» выглядело как безликое
+        # «запрос не удался».
+        raw="$(curl -s --max-time 10 -w '\n%{http_code}' -H "X-Vault-Token: $tok" "$VAULT_ADDR/v1/$path")" || raw=""
+        code="${raw##*$'\n'}"
+        resp="${raw%$'\n'*}"
+        if [ -z "$code" ]; then
+            echo "Vault: недоступен (сеть/таймаут) ($path)" >&2
+            exit 1
+        fi
+        if [ "$code" != "200" ]; then
+            err="$(printf '%s' "$resp" | jq -r 'if type == "object" and .errors then (.errors | join("; ")) else empty end' 2>/dev/null)"
+            if [ -n "$err" ]; then
+                echo "Vault: $err ($path)" >&2
+            elif [ "$code" = "404" ]; then
+                echo "Vault: секрет не найден (404) ($path) — если это поле секрета, передай его вторым аргументом: f vget <path> <field>" >&2
+            else
+                echo "Vault: HTTP $code ($path)" >&2
+                printf '%s\n' "$(printf '%s' "$resp" | head -c 300)" >&2
+            fi
+            exit 1
+        fi
+        # curl -s пропускает HTTP 200 с HTML-телом (страница прокси/балансера) —
         # проверяем, что ответ JSON, иначе показываем начало тела вместо ошибки jq.
         if ! printf '%s' "$resp" | jq -e 'type == "object"' >/dev/null 2>&1; then
             echo "Vault: ответ не JSON ($path) — проверь путь (должен быть без /v1/) или смотри тело ниже:" >&2
