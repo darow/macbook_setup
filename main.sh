@@ -20,6 +20,8 @@ STEPS=(
     "08_goland_config.sh"
     "09_ssh_key.sh"
     "10_cmds.sh"
+    "11_calendar_alarms.sh"
+    "12_opera_gx.sh"
 )
 
 # Очищаем старый лог-файл перед новым запуском (или создаем новый)

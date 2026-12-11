@@ -30,7 +30,6 @@ APPS=(
     "cask|maccy|/Applications/Maccy.app|Maccy (менеджер буфера)"
     "cask|jordanbaird-ice|/Applications/Ice.app|Ice (меню-бар)"
     "cask|postman|/Applications/Postman.app|Postman"
-    "cask|cursor-cli|/opt/homebrew/bin/agent|Cursor CLI"
 )
 
 KARABINER_RULE_SRC="$REPO_ROOT/assets/karabiner/open_terminal.json"

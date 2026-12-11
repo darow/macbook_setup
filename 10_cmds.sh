@@ -30,6 +30,8 @@ Usage: f <command>
 Commands:
   help     показать этот список
   tlog     логин в Teleport: tsh17 login --proxy=tp.rwb.ru --user=haleckiy.a2
+  mcpauth  авторизовать MCP-хаб opencode: opencode mcp auth rwb-mcp-hub (нужно ~раз в 2 недели)
+  mcpcheck проверка истечения MCP-токена (ставится в cron): уведомляет и запускает авторизацию при истечении refresh
   git      f git rewrite — перезаписать последний коммит: git add . → commit --amend --no-edit → push --force
 
   kpods    поды notifier: kubectl -n notifier get pods -o wide
@@ -48,6 +50,38 @@ HELP
     tlog)
         shift
         exec tsh17 login --proxy=tp.rwb.ru --user=haleckiy.a2 "$@"
+        ;;
+    mcpauth)
+        shift
+        # Авторизация OAuth-хаба MCP (rwb-mcp-hub). Интерактивно — открывает браузер.
+        # Repo напоминает: повторно авторизоваться нужно ~раз в 2 недели.
+        exec opencode mcp auth rwb-mcp-hub "$@"
+        ;;
+    mcpcheck)
+        shift
+        # Проверка (ставится в cron): когда refresh-токен MCP-хаба истекает,
+        # уведомляет и запускает открытие браузера для авторизации.
+        MCPAUTH_JSON="$HOME/.local/share/opencode/mcp-auth.json"
+        LOG="$HOME/.mcpauth.log"
+        [ -f "$MCPAUTH_JSON" ] || { echo "$(date): mcp-auth.json не найден" >> "$LOG"; exit 0; }
+        refresh_exp="$(python3 - <<'PYEOF'
+import json,os,base64,time
+d=json.load(open(os.path.expanduser("~/.local/share/opencode/mcp-auth.json")))
+rt=d["rwb-mcp-hub"]["tokens"]["refreshToken"]
+seg=rt.split(".")[1]; seg += "="*(-len(seg)%4)
+payload=json.loads(base64.urlsafe_b64decode(seg))
+print(int(payload["exp"]))
+PYEOF
+)"
+        now="$(date +%s)"
+        # За 1 день до истечения (или после) — уведомляем + открываем браузер.
+        if [ "$refresh_exp" -le $(( now + 86400 )) ]; then
+            until="$(date -r "$refresh_exp" '+%Y-%m-%d %H:%M')"
+            osascript -e "display notification \"MCP-хаб opencode истекает $until. Запускаю авторизацию...\" with title \"f mcpauth\"" 2>/dev/null || true
+            echo "$(date): refresh истекает $until — запускаю opencode mcp auth" >> "$LOG"
+            # timeout 120: интерактивный OAuth открывает браузер и ждёт; не даём висеть.
+            timeout 120 opencode mcp auth rwb-mcp-hub >> "$LOG" 2>&1 || echo "$(date): авторизация прервана/заняла время (код $?)" >> "$LOG"
+        fi
         ;;
     git)
         shift
@@ -330,6 +364,17 @@ if crontab -l 2>/dev/null | grep -qF "f vren"; then
 else
     (crontab -l 2>/dev/null; echo "0 * * * * $BIN_PATH vren >> $HOME/.vault-renew.log 2>&1") | crontab -
     echo "  ✔ Добавлен cron: ежечасно продлевает Vault-токен (лог: ~/.vault-renew.log)"
+fi
+
+# ── Системный cron: напоминание/автозапуск авторизации MCP-хаба (раз в сутки) ──
+# mcpcheck при истечении refresh-токена (~раз в 2 недели) показывает уведомление
+# и запускает opencode mcp auth rwb-mcp-hub (откроет браузер для OAuth).
+# Лог: ~/.mcpauth.log
+if crontab -l 2>/dev/null | grep -qF "f mcpcheck"; then
+    echo "  ⏭  Cron проверки MCP-авторизации уже настроен."
+else
+    (crontab -l 2>/dev/null; echo "0 9 * * * $BIN_PATH mcpcheck >> $HOME/.mcpauth.log 2>&1") | crontab -
+    echo "  ✔ Добавлен cron: ежедневно проверяет MCP-авторизацию (лог: ~/.mcpauth.log)"
 fi
 
 log_ok "Готово. Откройте новый терминал (или: source ~/.zshrc) и попробуйте: f help"
